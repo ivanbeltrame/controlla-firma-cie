@@ -1,0 +1,46 @@
+---
+export interface Props {
+  title?: string;
+  description?: string;
+  image?: string;
+  canonicalURL?: string | URL;
+}
+
+const {
+  title = "Title",
+  description = "Default fallback description for the site.",
+  image = "/default-og-image.png",
+  canonicalURL = new URL(Astro.url.pathname, Astro.site),
+} = Astro.props;
+---
+
+<!-- Favicon -->
+<link rel="icon" href="/img/logo.png" type="image/x-icon" />
+<!-- Metatags -->
+<title>{title}</title>
+<meta name="description" content={description} />
+<meta charset="UTF-8" />
+<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="author" content="Ivan Beltrame" />
+<meta name="theme-color" content="#0d6efd" />
+<!-- OpenGraph -->
+<meta property="og:title" content={title} />
+<meta property="og:description" content={description} />
+<meta property="og:type" content="website" />
+<meta
+  property="og:image"
+  content="https://www.ivanbeltrame.com/img/favicon.png"
+/>
+<meta property="og:url" content="https://www.ivanbeltrame.com" />
+<meta property="og:site_name" content="ivanbeltrame.com" />
+<!-- Twitter meta tags -->
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:site" content="@IvanBeltramee" />
+<meta name="twitter:creator" content="@IvanBeltramee" />
+<meta name="twitter:title" content={title} />
+<meta name="twitter:description" content={description} />
+<meta
+  name="twitter:image"
+  content="https://www.ivanbeltrame.com/img/favicon.png"
+/>

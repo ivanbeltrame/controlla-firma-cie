@@ -1,0 +1,22 @@
+{
+  "name": "Controlla firma CIE",
+  "short_name": "Controlla firma CIE",
+  "description": "Controlla la validità della firma di un documento firmato con la CIE.",
+  "start_url": "/?pwa=home",
+  "display": "standalone",
+  "background_color": "#fff",
+  "theme_color": "#0d6efd",
+  "lang": "it",
+  "scope": "/",
+  "id": ".",
+  "orientation": "portrait",
+  "dir": "ltr",
+  "categories": ["utilities"],
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui",
+    "browser"
+  ],
+  "scope_extensions": [{ "origin": "*.ivanbeltrame.com", "type": "origin" }]
+}

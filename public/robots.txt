@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /404
+Disallow: /404.html
+Allow: /
+
+Sitemap: https://controlla-firma-cie.ivanbeltrame.com/sitemap.xml

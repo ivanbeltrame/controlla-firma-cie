@@ -1,0 +1,437 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import Link from "@/components/Link.astro";
+---
+
+<BaseLayout
+  title="Controlla firma CIE"
+  description="Controlla la validità della firma di un documento firmato con la CIE."
+>
+  <h1 class="text-center">Controlla firma CIE</h1>
+
+  <div class="alert alert-warning" role="alert">
+    Attenzione: questo sito non controlla lo stato di revoca del certificato!
+  </div>
+
+  <p>
+    Questo sito esegue il controllo della firma direttamente sul browser del
+    client e non invia <strong>mai</strong> i documenti a nessun server.
+  </p>
+  <p>
+    Ogni utente è invitato a controllare in autonomia il codice sorgente del
+    progetto e l'autenticità dei certificati caricati. Questo progetto è open
+    source e il codice può essere letto <Link
+      href="https://github.com/ivanbeltrame/controlla-firma-cie">qui</Link
+    >.
+  </p>
+
+  <div class="mb-3">
+    <label for="document-upload" class="form-label"
+      >Seleziona un documento:</label
+    >
+    <input
+      class="form-control"
+      type="file"
+      id="document-upload"
+      accept=".pdf,application/pdf,.p7m,application/pkcs7-mime"
+    />
+  </div>
+
+  <div class="alert alert-danger d-none" id="error-alert" role="alert">
+    A simple danger alert—check it out!
+  </div>
+  <div class="alert alert-warning d-none" id="warning-alert" role="alert">
+    A simple warning alert—check it out!
+  </div>
+  <div class="alert alert-success d-none" id="success-alert" role="alert">
+    A simple success alert—check it out!
+  </div>
+
+  <script>
+    import * as asn1js from "asn1js";
+    import * as pkijs from "pkijs";
+
+    // File paths to your static CA certificates
+    const ROOT_CA_URLS = ["/ca/RootCA001.cer", "/ca/RootCA002.cer"];
+    const SUB_CA_URLS = [
+      "/ca/SUBCA001.cer",
+      "/ca/SUBCA002.cer",
+      "/ca/SUBCA003.cer",
+    ];
+
+    // Cache for loaded Certificate objects
+    let trustedRoots: pkijs.Certificate[] = [];
+    let trustedSubCAs: pkijs.Certificate[] = [];
+
+    // Initialize PKI.js with browser WebCrypto engine
+    const crypto = pkijs.getCrypto();
+    pkijs.setEngine(
+      "browser",
+      window.crypto,
+      new pkijs.CryptoEngine({
+        name: "browser",
+        crypto: window.crypto,
+        subtle: window.crypto.subtle,
+      }),
+    );
+
+    // Helper: Check for %PDF- magic bytes at file header
+    function isPdfBuffer(buffer: ArrayBuffer): boolean {
+      if (buffer.byteLength < 5) return false;
+      const header = new Uint8Array(buffer, 0, 5);
+      // ASCII for "%PDF-" is [0x25, 0x50, 0x44, 0x46, 0x2D]
+      return (
+        header[0] === 0x25 &&
+        header[1] === 0x50 &&
+        header[2] === 0x44 &&
+        header[3] === 0x46 &&
+        header[4] === 0x2d
+      );
+    }
+
+    // Helper: Convert Hex string from /Contents to ArrayBuffer
+    function hexToBuffer(hex: string): ArrayBuffer {
+      // Strip trailing zero-padding used in PDF signature fields
+      const cleanHex = hex.replace(/0+$/, "");
+      const formattedHex =
+        cleanHex.length % 2 !== 0 ? cleanHex + "0" : cleanHex;
+      const bytes = new Uint8Array(formattedHex.length / 2);
+
+      for (let i = 0; i < formattedHex.length; i += 2) {
+        bytes[i / 2] = parseInt(formattedHex.substring(i, i + 2), 16);
+      }
+      return bytes.buffer;
+    }
+
+    // Helper: Extract /ByteRange and /Contents payload from PDF ArrayBuffer
+    interface ExtractedPdfSignature {
+      contentsBuffer: ArrayBuffer;
+      signedDataBuffer: ArrayBuffer;
+    }
+
+    function parsePdfSignature(pdfBuffer: ArrayBuffer): ExtractedPdfSignature {
+      const bytes = new Uint8Array(pdfBuffer);
+      const decoder = new TextDecoder("latin1");
+      const pdfString = decoder.decode(bytes);
+
+      // 1. Locate /ByteRange array anywhere in the PDF metadata
+      const byteRangeRegex =
+        /\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/;
+      const match = pdfString.match(byteRangeRegex);
+
+      if (!match) {
+        console.error("No /ByteRange signature dictionary found in PDF.");
+        throw new Error("Nessuna firma presente nel PDF.");
+      }
+
+      const o1 = parseInt(match[1], 10); // Offset 1 (always 0)
+      const l1 = parseInt(match[2], 10); // Length 1
+      const o2 = parseInt(match[3], 10); // Offset 2
+      const l2 = parseInt(match[4], 10); // Length 2
+
+      if (o1 !== 0 || o2 <= l1 || o2 + l2 > bytes.length) {
+        console.error("Malformed /ByteRange values inside PDF structure.");
+        throw new Error("Firma del PDF corrotta.");
+      }
+
+      // 2. Extract the unhashed byte slice strictly between len1 and offset2
+      const gapBytes = bytes.subarray(l1, o2);
+      const gapString = decoder.decode(gapBytes);
+
+      // 3. Extract the raw hex string enclosed by '<' and '>' inside the gap
+      const hexMatch = gapString.match(/<([0-9a-fA-F\s]+)>/);
+      if (!hexMatch) {
+        console.error(
+          "The signature byte gap does not contain a valid hex container.",
+        );
+        throw new Error("Firma del PDF corrotta.");
+      }
+
+      // 4. Sanitize hex formatting noise
+      const cleanHex = hexMatch[1].replace(/\s+/g, "");
+      const contentsBuffer = hexToBuffer(cleanHex);
+
+      // 5. Reconstruct signed data payload
+      const signedDataBuffer = new Uint8Array(l1 + l2);
+      signedDataBuffer.set(bytes.subarray(o1, o1 + l1), 0);
+      signedDataBuffer.set(bytes.subarray(o2, o2 + l2), l1);
+
+      return {
+        contentsBuffer,
+        signedDataBuffer: signedDataBuffer.buffer,
+      };
+    }
+
+    // Main PAdES Verification Function
+    async function verifyPAdES(pdfBuffer: ArrayBuffer) {
+      // 1. Extract embedded PKCS#7 contents and signed byte range
+      const { contentsBuffer, signedDataBuffer } = parsePdfSignature(pdfBuffer);
+
+      // 2. Parse PKCS#7 / CMS structure from /Contents
+      const asn1 = asn1js.fromBER(contentsBuffer);
+      if (asn1.offset === -1) {
+        console.error("Invalid ASN.1 signature structure inside PDF.");
+        throw new Error("Firma del PDF corrotta.");
+      }
+
+      const contentInfo = new pkijs.ContentInfo({ schema: asn1.result });
+      const signedData = new pkijs.SignedData({ schema: contentInfo.content });
+
+      // 3. Extract Signer Certificate
+      const signerCert = signedData.certificates?.[0] as pkijs.Certificate;
+      if (!signerCert) {
+        console.error("No signing certificate found inside PDF signature.");
+        throw new Error("Nessuna firma presente nel PDF.");
+      }
+
+      // 4. Validate Certificate Chain
+      const intermediateCerts = [
+        ...trustedSubCAs,
+        ...((signedData.certificates as pkijs.Certificate[]) || []),
+      ];
+
+      const chainEngine = new pkijs.CertificateChainValidationEngine({
+        trustedCerts: trustedRoots,
+        certs: intermediateCerts,
+        checkDate: new Date(),
+      });
+
+      const chainVerification = await chainEngine.verify();
+      if (!chainVerification.result) {
+        return {
+          isValid: false,
+          // reason: `Certificate Chain Validation Failed: ${chainVerification.resultMessage}`,
+          reason: `Firma non attendibile: ${chainVerification.resultMessage}`,
+        };
+      }
+
+      // 5. Verify Signature against the concatenated ByteRange buffer
+      const signatureVerification = await signedData.verify({
+        signer: 0,
+        data: signedDataBuffer, // PAdES uses detached mode with ByteRange buffer
+      });
+
+      if (!signatureVerification) {
+        return {
+          isValid: false,
+          // reason: "Signature verification failed. PDF content has been modified after signing.",
+          reason:
+            "Firma non verificata. Il contenuto del PDF è stato modificato dopo la firma.",
+        };
+      }
+
+      return {
+        isValid: true,
+        signerSubject: Object.fromEntries(
+          signerCert.subject.typesAndValues.map((tv) => [
+            tv.type,
+            tv.value.valueBlock.value,
+          ]),
+        ),
+      };
+    }
+
+    // Helper: Parse binary DER ArrayBuffer into a PKI.js Certificate object
+    function parseDERCertificate(buffer: ArrayBuffer): pkijs.Certificate {
+      const asn1 = asn1js.fromBER(buffer);
+      if (asn1.offset === -1) {
+        console.error("ASN.1 parsing error on DER certificate.");
+        throw new Error("Firma del file corrotta.");
+      }
+      return new pkijs.Certificate({ schema: asn1.result });
+    }
+
+    // Helper: Fetch and parse DER certificates from /public
+    async function loadCACertificates() {
+      const fetchAndParse = async (urls: string[]) => {
+        return Promise.all(
+          urls.map(async (url) => {
+            const res = await fetch(url);
+            // if (!res.ok) throw new Error(`Failed to load CA from ${url}`);
+            if (!res.ok)
+              throw new Error(`Impossibile caricare la CA da ${url}`);
+            const buffer = await res.arrayBuffer();
+            return parseDERCertificate(buffer);
+          }),
+        );
+      };
+
+      trustedRoots = await fetchAndParse(ROOT_CA_URLS);
+      trustedSubCAs = await fetchAndParse(SUB_CA_URLS);
+    }
+
+    // Main Verification Function
+    async function verifyP7M(fileBuffer: ArrayBuffer) {
+      // 1. Decode ASN.1 structure of the .p7m file
+      const asn1 = asn1js.fromBER(fileBuffer);
+      if (asn1.offset === -1) {
+        console.error("Failed to parse P7M file: Invalid ASN.1 structure.");
+        throw new Error("Firma del file corrotta.");
+      }
+
+      // 2. Extract CMS ContentInfo & SignedData
+      const contentInfo = new pkijs.ContentInfo({ schema: asn1.result });
+      if (contentInfo.contentType !== "1.2.840.113549.1.7.2") {
+        // OID for signedData
+        console.error(
+          "Invalid file format: OID does not match PKCS#7/CMS SignedData.",
+        );
+        throw new Error("Firma del file corrotta.");
+      }
+
+      const signedData = new pkijs.SignedData({ schema: contentInfo.content });
+
+      // 3. Extract signer's certificate from embedded certificates (or matches)
+      const signerCert = signedData.certificates?.[0] as pkijs.Certificate;
+      if (!signerCert) {
+        console.error(
+          "No signing certificate found inside the .p7m container.",
+        );
+        throw new Error("Nessuna firma presente nel file.");
+      }
+
+      // 4. Configure Certificate Chain Validation Engine
+      // Combine all intermediates: Sub CAs from server + any embedded intermediate certs in p7m
+      const intermediateCerts = [
+        ...trustedSubCAs,
+        ...((signedData.certificates as pkijs.Certificate[]) || []),
+      ];
+
+      const chainEngine = new pkijs.CertificateChainValidationEngine({
+        trustedCerts: trustedRoots,
+        certs: intermediateCerts,
+        checkDate: new Date(), // Set verification timestamp
+      });
+
+      // 5. Validate Certificate Chain (Signer -> Sub CA -> Root CA)
+      const chainVerification = await chainEngine.verify();
+      if (!chainVerification.result) {
+        return {
+          isValid: false,
+          // reason: `Certificate Chain Validation Failed: ${chainVerification.resultMessage}`,
+          reason: `Firma non attendibile: ${chainVerification.resultMessage}`,
+        };
+      }
+
+      // 6. Verify Signature against the payload content
+      const signatureVerification = await signedData.verify({
+        signer: 0, // Verify the primary signer
+        data: signedData.encapContentInfo.eContent?.valueBlock.valueHex,
+      });
+
+      if (!signatureVerification) {
+        return {
+          isValid: false,
+          // reason: "Cryptographic signature validation failed (content tampered or key mismatch).",
+          reason:
+            "Firma non verificata. Il contenuto del file è stato modificato dopo la firma.",
+        };
+      }
+
+      return {
+        isValid: true,
+        signerSubject: Object.fromEntries(
+          signerCert.subject.typesAndValues.map((tv) => [
+            tv.type,
+            tv.value.valueBlock.value,
+          ]),
+        ),
+      };
+    }
+
+    // Event Listener Setup
+    document.addEventListener("DOMContentLoaded", async () => {
+      const errorAlert = document.getElementById("error-alert");
+      const warningAlert = document.getElementById("warning-alert");
+      const successAlert = document.getElementById("success-alert");
+
+      // Pre-load trusted CAs
+      await loadCACertificates().catch((err) => {
+        console.error("Failed loading CAs:", err);
+        errorAlert.textContent = "Impossibile caricare le CA: " + err;
+        errorAlert?.classList.toggle("d-none", false);
+        successAlert?.classList.toggle("d-none", true);
+        warningAlert?.classList.toggle("d-none", true);
+      });
+
+      const fileInput = document.getElementById(
+        "document-upload",
+      ) as HTMLInputElement;
+
+      fileInput?.addEventListener("change", async (event) => {
+        const file = (event.target as HTMLInputElement).files?.[0];
+        if (!file) return;
+
+        try {
+          const buffer = await file.arrayBuffer();
+          let result;
+          let signatureType;
+
+          // Route execution path using binary header inspection with fallback to filename extension
+          if (isPdfBuffer(buffer) || file.name.toLowerCase().endsWith(".pdf")) {
+            console.log("Detecting format: PAdES (PDF)");
+            signatureType = "PAdES";
+            result = await verifyPAdES(buffer);
+          } else if (
+            file.name.toLowerCase().endsWith(".p7m") ||
+            new Uint8Array(buffer)[0] === 0x30
+          ) {
+            // 0x30 is the ASN.1 SEQUENCE tag header for PKCS#7 / CMS
+            console.log("Detecting format: CAdES (P7M)");
+            signatureType = "CAdES";
+            result = await verifyP7M(buffer);
+          } else {
+            // throw new Error("Unsupported file type. Please upload a valid .pdf or .p7m file.");
+            throw new Error("File non supportato. Carica un .pdf o .p7m file");
+          }
+
+          if (result.isValid) {
+            console.log("Signature Valid!");
+            console.log("Nome comune:", result.signerSubject["2.5.4.3"]);
+            console.log("Seriale:", result.signerSubject["2.5.4.5"]);
+            console.log("Nome:", result.signerSubject["2.5.4.42"]);
+            console.log("Cognome:", result.signerSubject["2.5.4.4"]);
+            console.log("Paese:", result.signerSubject["2.5.4.6"]);
+
+            successAlert.innerHTML =
+              "Firma valida!" +
+              "<br>" +
+              "Nome: " +
+              result.signerSubject["2.5.4.42"] +
+              "<br>" +
+              "Cognome: " +
+              result.signerSubject["2.5.4.4"] +
+              "<br>" +
+              "Nome comune: " +
+              result.signerSubject["2.5.4.3"] +
+              "<br>" +
+              "Seriale: " +
+              result.signerSubject["2.5.4.5"] +
+              "<br>" +
+              "Paese: " +
+              result.signerSubject["2.5.4.6"] +
+              "<br>" +
+              "Tipo di firma: " +
+              signatureType;
+
+            errorAlert?.classList.toggle("d-none", true);
+            warningAlert?.classList.toggle("d-none", true);
+            successAlert?.classList.toggle("d-none", false);
+          } else {
+            console.warn("Signature Invalid:", result.reason);
+            warningAlert.textContent = "Firma non valida: " + result.reason;
+            errorAlert?.classList.toggle("d-none", true);
+            successAlert?.classList.toggle("d-none", true);
+            warningAlert?.classList.toggle("d-none", false);
+          }
+        } catch (err: any) {
+          console.error("Verification Error:", err.message);
+          errorAlert.textContent = "Errore durante la verifica: " + err;
+          successAlert?.classList.toggle("d-none", true);
+          warningAlert?.classList.toggle("d-none", true);
+          errorAlert?.classList.toggle("d-none", false);
+        }
+      });
+    });
+  </script>
+</BaseLayout>
