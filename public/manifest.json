@@ -18,5 +18,32 @@
     "minimal-ui",
     "browser"
   ],
-  "scope_extensions": [{ "origin": "*.ivanbeltrame.com", "type": "origin" }]
+  "icons": [
+    {
+      "src": "/img/logo-192.png",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "/img/logo-384.png",
+      "type": "image/png",
+      "sizes": "384x384"
+    },
+    {
+      "src": "/img/logo-512.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    },
+    {
+      "src": "/img/logo-1024.png",
+      "type": "image/png",
+      "sizes": "1024x1024"
+    }
+  ],
+  "scope_extensions": [
+    {
+      "origin": "https://controlla-firma-cie.ivanbeltrame.com",
+      "type": "origin"
+    }
+  ]
 }
